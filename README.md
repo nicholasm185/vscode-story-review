@@ -29,6 +29,9 @@ it opens the ones the skill builds. The skill ships in this repository: see
 - **Viewed marks synced with GitHub.** Ticking a file marks it viewed on the pull request's Files
   tab, and marks you make on GitHub show up on the page.
 - **The real branch.** Opening a review checks out the pull request with `gh pr checkout`.
+- **Review comments on the page.** The pull request's comment threads show under their lines. A `+`
+  beside a line starts a comment in your draft review on GitHub, and each finding can go there too.
+  You submit the review from VS Code when you're done.
 
 ## Requirements
 
@@ -38,7 +41,7 @@ On the machine where your code lives (for Remote-SSH or WSL, that's the remote m
 | --- | --- |
 | VS Code 1.90 or later | The extension API it uses. |
 | `git` | Finds your checkout and reads its state. |
-| GitHub CLI (`gh`), signed in with `gh auth login` and the `repo` scope | Checks out the pull request and syncs Viewed marks. |
+| GitHub CLI (`gh`), signed in with `gh auth login` and the `repo` scope | Checks out the pull request, syncs Viewed marks, and reads and writes review comments. |
 | A checkout of the repository the review is for | The language features read its files. Any remote may point at the repository, so a fork with an `upstream` remote works. |
 | The language extension for the code, such as Go with `gopls` | Hover and definitions come from it. |
 | Reviews built by the `story-review` skill, version 1.1 or later | The extension reads the page's markup. This repository's `plugin/` holds the version it's tested with. |
@@ -160,6 +163,31 @@ Files view, or with the page's `v` key writes the change back.
   changed since you viewed it.
 - Chapter read marks stay in VS Code. GitHub has nothing to sync them with.
 
+## Review comments and GitHub
+
+The page shows the pull request's review threads and lets you write your own, in a draft review on
+GitHub that only you can see until you submit it.
+
+- **Comment on a line.** Hover a line and select the `+` beside it. To comment on a range,
+  shift-select the `+` of another line on the same side of the same hunk. Ctrl+Enter (⌘+Enter on a
+  Mac) adds the comment to your draft review.
+- **Post a finding.** **Post to review** on a finding opens the comment box on its line, filled
+  with the finding's text, so you can edit it first. A finding already on GitHub says so instead.
+- **Lines outside the diff.** GitHub takes line comments only on lines in the diff. A comment from
+  an unchanged-code block becomes a file comment that names the line.
+- **Threads.** Threads show under their lines, in unified and split view. Threads that are about the
+  whole file, are outdated, or were left on another commit show above the file's diff. Resolved
+  threads are folded. You can reply to any thread, and edit or delete your own comments.
+- **Submit.** The status bar shows how many draft comments you have. Select it, or **Submit
+  Review** in the Findings view, and choose Comment, Approve or Request changes. Everyone on the
+  pull request sees the submitted review, so the extension asks before sending it. **Discard Draft
+  Review** in the Findings view's menu deletes the draft.
+- **Account.** Comments go out as the account `gh` is signed in with on the code's machine. The
+  comment box and the Submit dialog name it.
+- **Commits.** A draft review starts on the reviewed commit. If the pull request has moved on, or
+  your draft was started on another commit, the extension asks before your first comment, because
+  GitHub may show the comments as outdated.
+
 ## Settings
 
 | Setting | Default | What it does |
@@ -171,6 +199,9 @@ Files view, or with the page's `v` key writes the change back.
 
 - **"GitHub CLI (gh) isn't on the PATH where this extension runs".** Install `gh` on the machine
   that has your code, not only on the machine with the VS Code window, and sign in there.
+- **No `+` beside lines, and no Post to review on findings.** The review's comment threads couldn't
+  be read from GitHub. The Story Review output channel has the error. Run `gh auth status` on the
+  code's machine.
 - **"Couldn't read Viewed marks from GitHub" in the status bar.** Run `gh auth status` on the code's
   machine. The token needs the `repo` scope.
 - **The extension asks you to open a checkout.** None of the window's folders has a remote that
@@ -203,10 +234,12 @@ npm run release        # package and install in one step
 runs the page-side scripts in headless Chrome or Chromium against a made-up review in
 `test/fixture`: a small Go module and a pull request that adds discount codes to its cart. A stand-in
 for VS Code records the messages the scripts send, and the test checks them. Set `CHROME` to pick
-the browser, and `SHOTS=1` to write screenshots to `test-out/`. `test/checkout-test.mjs` runs the
-checkout logic (`src/checkout.ts`) against local git repositories and a stand-in `gh` that prints
-the real `gh`'s errors, and `test/carry_test.py` checks how prep moves line references to a new
-head. The rest of the extension host side (language features, GitHub calls, the notifications) has
+the browser, and `SHOTS=1` to write screenshots to `test-out/`. `test/comments-test.mjs` drives
+the comment threads, comment boxes and Post to review buttons the same way, with GitHub's answers
+played as messages. `test/checkout-test.mjs` runs the checkout logic (`src/checkout.ts`) against
+local git repositories and a stand-in `gh` that prints the real `gh`'s errors.
+`test/github-test.mjs` checks the GitHub review calls (`src/github.ts`) against a stand-in `gh`, and
+`test/carry_test.py` checks how prep moves line references to a new head. The rest of the extension host side (language features, GitHub calls, the notifications) has
 no automated test; try it in VS Code.
 
 `npm run fixture` rebuilds `test/fixture/review/page.html` with the skill in
@@ -222,6 +255,8 @@ artifact.
 
 - `src/extension.ts`: the Open Review command, the checkout, the review panel, language features
   for the page, and the GitHub Viewed sync.
+- `src/github.ts`: reading review threads and writing the draft review through `gh api graphql`, and
+  where each thread sits on the page. It doesn't import `vscode`.
 - `src/checkout.ts`: where the checkout stands against the reviewed head, and `gh pr checkout` with
   its fallbacks. It doesn't import `vscode`.
 - `src/tokens.ts`: code colours. It wraps Shiki (VS Code's TextMate grammars and themes), maps a VS
@@ -233,6 +268,8 @@ artifact.
 - `media/bridge.js`: runs in the review panel. It keeps the page's progress in extension storage,
   maps a pointer on the diff to a file position, paints code colours as CSS highlights (the page's
   markup is never changed), and reports the page's outline, current chapter and notes.
+- `media/comments.js`: runs in the review panel after `bridge.js`. It shows review threads as rows
+  under their lines, and the `+` and comment boxes.
 - `media/notes.js`: runs in the Notes view.
 - `plugin/`: the `story-review` skill as a Claude Code plugin, listed by
   `.claude-plugin/marketplace.json`. `plugin/skills/story-review/references/maintaining.md` covers
@@ -247,7 +284,11 @@ these working or update `media/bridge.js`:
   cell, the new-side one in the second, and `tr.del` on removed lines. In split view, the line number
   cell sits two cells before its code cell and has the class `nl` on the new side.
 - `td.code` text equal to the source line, plus an optional trailing `.wmark`.
-- `.file-h .path` for a file block's name.
+- `.file-h .path` for a file block's name, and `.file.context` on a block of unchanged code.
+- One `table.diff` per hunk, `tr.pin` rows that belong to the line above them, and split view built
+  from the unified rows, linking each row to its twin through `_twin`.
+- `.finding` cards with `.f-head`, `.copy`, an `a.gh` link ending in `R<line>` or `L<line>` (or
+  `#L<line>` in an unchanged-code block), and the comment's Markdown in `script.md`.
 - `#toc > li` with `a .n`, `a .t` and `.dot.s-<severity>`, and `li.current` on the chapter in view.
 - `.seen-toggle input[data-ch]` for chapter read marks.
 - `.rail .fl a` with `.sev.s-<severity>`, and `.ftable` rows with `.loc`, for findings.

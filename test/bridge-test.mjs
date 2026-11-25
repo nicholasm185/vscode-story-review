@@ -37,7 +37,7 @@ const wantCol = headLines[LINE - 1].indexOf(WORD);
 const nonce = "testnonce";
 const page = fs.readFileSync(path.join(reviewDir, "page.html"), "utf8")
   .replace(/<script(?![^>]*type="text\/markdown")/g, `<script nonce="${nonce}"`);
-const bridge = fs.readFileSync(path.join(here, "..", "media", "bridge.js"), "utf8");
+const bridge = fs.readFileSync(path.join(here, "..", "media", "bridge.js"), "utf8") + "\n" + fs.readFileSync(path.join(here, "..", "media", "comments.js"), "utf8");
 const css = fs.readFileSync(path.join(here, "..", "media", "bridge.css"), "utf8");
 const write = (name, state, hover) => fs.writeFileSync(path.join(out, name),
   `<!doctype html><html><head><meta charset="utf-8">` +

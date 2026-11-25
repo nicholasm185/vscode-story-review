@@ -3,7 +3,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { randomBytes } from "crypto";
-import { CheckoutStatus, Hub, Outline, PanelLink } from "./views";
+import { CheckoutStatus, DraftInfo, Hub, Outline, PanelLink } from "./views";
+import * as github from "./github";
 import { CheckoutAsk, Place, checkoutPr, errText, gh, git, hasTrackedChanges, placeNote, placeOf } from "./checkout";
 import { Run, Theme, Tokenizer, langOf, overlay, semanticColor, semanticOn, themeIdFor } from "./tokens";
 
@@ -263,6 +264,11 @@ class ReviewPanel implements PanelLink {
   private ahead = false;
   private now?: string;
   private remoteHead?: string;
+  private comments?: github.ReviewState;
+  private commentsAt = 0;
+  private commenting: Promise<unknown> = Promise.resolve();
+  private readonly warned = new Set<string>();
+  private readonly runGh: github.Gh = (...args) => gh(this.wt, ...args);
 
   static show(ctx: vscode.ExtensionContext, hub: Hub, review: Review, wt: string): void {
     const open = ReviewPanel.panels.get(review.dir);
@@ -302,6 +308,7 @@ class ReviewPanel implements PanelLink {
       hub.setPanel(this);
       void this.checkPlace();
       if (Date.now() - this.lastPull > 15000) void this.pullViewed();
+      if (Date.now() - this.commentsAt > 15000) void this.loadComments();
     });
     const config = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("storyReview.colorTheme")) this.post({ type: "repaint" });
@@ -487,6 +494,7 @@ class ReviewPanel implements PanelLink {
       `<link rel="stylesheet" href="${media("bridge.css")}">` +
       `<script nonce="${nonce}">window.__srState = ${state}; window.__srPr = ${this.review.meta.pr}; window.__srHover = ${hover};</script>` +
       `<script nonce="${nonce}" src="${media("bridge.js")}"></script>` +
+      `<script nonce="${nonce}" src="${media("comments.js")}"></script>` +
       `</head><body>${body}</body></html>`;
   }
 
@@ -506,6 +514,23 @@ class ReviewPanel implements PanelLink {
       case "ready":
         if (this.hub.panel === this) this.hub.layout();
         void this.pullViewed();
+        void this.loadComments();
+        return;
+      case "ghComment":
+        await this.answer(m.req, () => this.comment(m.target as github.Target, String(m.body)));
+        return;
+      case "ghReply":
+        await this.answer(m.req, () => this.mutate(async (s) => {
+          if (!(await this.okToComment(s))) return false;
+          await github.reply(this.runGh, (await github.ensureDraft(this.runGh, s, this.built.head)).id, String(m.thread), String(m.body));
+          return true;
+        }));
+        return;
+      case "ghEdit":
+        await this.answer(m.req, () => this.mutate(async () => { await github.editComment(this.runGh, String(m.comment), String(m.body)); return true; }));
+        return;
+      case "ghDelete":
+        await this.answer(m.req, () => this.deleteComment(String(m.comment), !!m.pending));
         return;
       case "viewedChange":
         await this.onViewedChange(m.path, !!m.viewed);
@@ -591,6 +616,160 @@ class ReviewPanel implements PanelLink {
         });
         return;
       }
+    }
+  }
+
+  draftInfo(): DraftInfo | undefined {
+    const s = this.comments;
+    return s && { pr: this.review.meta.pr, viewer: s.viewer, count: s.draft?.count ?? 0, open: !!s.draft };
+  }
+
+  private async loadComments(): Promise<void> {
+    const head = this.built.head;
+    this.commentsAt = Date.now();
+    try {
+      const s = await github.loadReview(this.runGh, this.review.meta.repo, this.review.meta.pr, head);
+      if (head !== this.built.head) return;
+      this.comments = s;
+      this.post({ type: "ghState", viewer: s.viewer, draft: s.draft?.count ?? 0, threads: s.threads });
+    } catch (e) {
+      this.comments = undefined;
+      log(`Couldn't read review comments from GitHub: ${errText(e)}`);
+      this.post({ type: "ghOff", reason: errText(e) });
+    }
+    this.hub.setDraft(this, this.draftInfo());
+  }
+
+  // One change at a time, so two quick comments can't both start a draft review; each ends with a fresh read.
+  private mutate<T>(work: (s: github.ReviewState) => Promise<T>): Promise<T> {
+    const run = this.commenting.then(async () => {
+      if (!this.comments) await this.loadComments();
+      if (!this.comments) throw new Error("GitHub's review comments couldn't be read, so nothing was sent.");
+      try {
+        return await work(this.comments);
+      } finally {
+        await this.loadComments();
+      }
+    });
+    this.commenting = run.catch(() => undefined);
+    return run;
+  }
+
+  private async answer(req: number, work: () => Promise<boolean>): Promise<void> {
+    try {
+      const ok = await work();
+      this.post({ type: "ghDone", req, ok });
+    } catch (e) {
+      this.post({ type: "ghDone", req, ok: false, error: errText(e) });
+    }
+  }
+
+  /** Asks once per commit before commenting where line numbers may not match the page. */
+  private async okToComment(s: github.ReviewState): Promise<boolean> {
+    const head = this.built.head;
+    let key: string | undefined, text = "", yes = "";
+    if (s.draft && s.draft.commit && s.draft.commit !== head) {
+      key = `draft:${s.draft.commit}`;
+      text = `Your draft review of #${this.review.meta.pr} on GitHub was started on ${s.draft.commit.slice(0, 7)}, not the reviewed ${head.slice(0, 7)}, so a line number here may point at different code there.`;
+      yes = "Add Anyway";
+    } else if (!s.draft && s.prHead !== head) {
+      key = `moved:${s.prHead}`;
+      text = `PR #${this.review.meta.pr} has moved on to ${s.prHead.slice(0, 7)} since this review. Your draft review starts on the reviewed ${head.slice(0, 7)}, so GitHub may show these comments as outdated.`;
+      yes = "Comment Anyway";
+    }
+    if (!key || this.warned.has(key)) return true;
+    const pick = await vscode.window.showWarningMessage(text, { modal: true }, yes);
+    if (pick !== yes) return false;
+    this.warned.add(key);
+    return true;
+  }
+
+  private comment(t: github.Target, body: string): Promise<boolean> {
+    return this.mutate(async (s) => {
+      if (!(await this.okToComment(s))) return false;
+      const draft = await github.ensureDraft(this.runGh, s, this.built.head);
+      try {
+        await github.addThread(this.runGh, draft.id, t, body);
+      } catch (e) {
+        if (t.file || !t.line) throw e;
+        const fallback = "Post as File Comment";
+        const pick = await vscode.window.showErrorMessage(
+          `GitHub didn't take a comment on ${github.lineLabel(t).toLowerCase()} of ${t.path}: ${errText(e)}`,
+          { modal: true, detail: `A file comment names the line at the start instead.` },
+          fallback,
+        );
+        if (pick !== fallback) throw e;
+        await github.addThread(this.runGh, draft.id, { ...t, file: true }, body);
+      }
+      return true;
+    });
+  }
+
+  private async deleteComment(id: string, pending: boolean): Promise<boolean> {
+    const pick = await vscode.window.showWarningMessage(
+      pending ? "Delete this draft comment?" : `Delete your comment from PR #${this.review.meta.pr}?`,
+      { modal: true, detail: pending ? "Nobody else has seen it." : "It's gone for everyone on the PR." },
+      "Delete",
+    );
+    if (pick !== "Delete") return false;
+    return this.mutate(async () => { await github.deleteComment(this.runGh, id); return true; });
+  }
+
+  async submitReview(): Promise<void> {
+    try {
+      if (!this.comments) await this.loadComments();
+      const s = this.comments;
+      if (!s) {
+        void vscode.window.showErrorMessage("Story Review: GitHub's review state couldn't be read, so there's nothing to submit. The Story Review output has the error.");
+        return;
+      }
+      const pr = this.review.meta.pr, n = s.draft?.count ?? 0;
+      const drafts = n ? `${n} draft comment${n === 1 ? "" : "s"}` : "no draft comments";
+      const pick = await vscode.window.showQuickPick([
+        { label: "Comment", detail: "General feedback, without a verdict.", event: "COMMENT" as const },
+        { label: "Approve", detail: "The PR can merge as it is.", event: "APPROVE" as const },
+        { label: "Request Changes", detail: "Feedback that must be dealt with before merging.", event: "REQUEST_CHANGES" as const },
+      ], { title: `Submit your review of #${pr} as ${s.viewer}, with ${drafts}` });
+      if (!pick) return;
+      const needsBody = pick.event === "REQUEST_CHANGES" || (pick.event === "COMMENT" && !n);
+      const body = await vscode.window.showInputBox({
+        title: `${pick.label}: summary for #${pr}`,
+        prompt: needsBody ? "GitHub needs a summary for this one. Markdown works." : "Optional. It goes at the top of the review. Markdown works.",
+        validateInput: (v) => (needsBody && !v.trim() ? "Write a summary, or press Escape to stop." : undefined),
+      });
+      if (body === undefined) return;
+      const head = this.built.head;
+      const moved = s.prHead !== head ? ` The PR has moved on to ${s.prHead.slice(0, 7)}; the review is of ${head.slice(0, 7)}.` : "";
+      const go = await vscode.window.showWarningMessage(
+        `${pick.label} on PR #${pr} as ${s.viewer}?`,
+        { modal: true, detail: `${n ? `Your ${drafts} go with it. ` : ""}Everyone on the PR sees it, and it can't be taken back.${moved}` },
+        "Submit",
+      );
+      if (go !== "Submit") return;
+      await this.mutate((st) => github.submit(this.runGh, st, head, pick.event, body.trim()));
+      void vscode.window.showInformationMessage(`Submitted your review of #${pr}: ${pick.label}.`);
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async discardReview(): Promise<void> {
+    try {
+      if (!this.comments) await this.loadComments();
+      const n = this.comments?.draft?.count ?? 0;
+      if (!this.comments?.draft) {
+        void vscode.window.showInformationMessage(`You have no draft review on #${this.review.meta.pr}.`);
+        return;
+      }
+      const go = await vscode.window.showWarningMessage(
+        `Discard your draft review of #${this.review.meta.pr}?`,
+        { modal: true, detail: `Its ${n} comment${n === 1 ? " is" : "s are"} deleted. Nobody else has seen ${n === 1 ? "it" : "them"}.` },
+        "Discard",
+      );
+      if (go !== "Discard") return;
+      await this.mutate((st) => github.discard(this.runGh, st));
+    } catch (e) {
+      this.fail(e);
     }
   }
 
@@ -834,6 +1013,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
       if (r) await openReview(ctx, r);
     }),
     vscode.commands.registerCommand("storyReview.checkout", () => hub.panel?.checkOut()),
+    vscode.commands.registerCommand("storyReview.submitReview", () => hub.panel?.submitReview()),
+    vscode.commands.registerCommand("storyReview.discardReview", () => hub.panel?.discardReview()),
     vscode.commands.registerCommand("storyReview.reopen", async () => {
       const r = (await lastHere(ctx))?.review ?? (await pickReview(ctx));
       if (r) await openReview(ctx, r);

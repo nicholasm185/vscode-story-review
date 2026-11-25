@@ -1,5 +1,7 @@
 (function () {
   const vscode = acquireVsCodeApi();
+  // The API can be acquired only once per page, so comments.js goes through this.
+  window.__srApi = { post: (m) => vscode.postMessage(m), sanitize: (h) => sanitize(h), sideOf: (td) => sideOf(td) };
   const store = Object.assign({}, window.__srState || {});
   const has = (k) => Object.prototype.hasOwnProperty.call(store, k);
 

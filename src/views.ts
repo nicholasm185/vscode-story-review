@@ -15,6 +15,14 @@ export interface CheckoutStatus {
   stale: boolean;
 }
 
+/** The reader's review of the PR on GitHub: who they post as and how many draft comments wait. */
+export interface DraftInfo {
+  pr: number;
+  viewer: string;
+  count: number;
+  open: boolean;
+}
+
 export interface PanelLink {
   post(m: unknown): void;
   reveal(): void;
@@ -22,6 +30,9 @@ export interface PanelLink {
   remote(): Map<string, string> | undefined;
   checkoutStatus(): CheckoutStatus;
   checkOut(): Promise<void>;
+  draftInfo(): DraftInfo | undefined;
+  submitReview(): Promise<void>;
+  discardReview(): Promise<void>;
 }
 
 type Node =
@@ -169,6 +180,7 @@ export class Hub {
   private readonly notes: NotesView;
   private current?: string;
   private last?: string;
+  private readonly status: vscode.StatusBarItem;
 
   constructor(ctx: vscode.ExtensionContext) {
     this.trees = { chapters: new OutlineTree(this, "chapters"), findings: new OutlineTree(this, "findings"), files: new OutlineTree(this, "files") };
@@ -186,6 +198,10 @@ export class Hub {
       ctx.subscriptions.push(view);
     }
     this.notes = new NotesView(this, ctx.extensionUri);
+    this.status = vscode.window.createStatusBarItem("storyReview.draft", vscode.StatusBarAlignment.Left, 50);
+    this.status.name = "Story Review: Draft Review";
+    this.status.command = "storyReview.submitReview";
+    ctx.subscriptions.push(this.status);
     ctx.subscriptions.push(
       vscode.window.registerWebviewViewProvider("storyReview.notes", this.notes, { webviewOptions: { retainContextWhenHidden: true } }),
       vscode.commands.registerCommand("storyReview.goto", (href: string) => {
@@ -202,6 +218,7 @@ export class Hub {
     this.panel = p;
     this.remote = p?.remote();
     this.showCheckout(p?.checkoutStatus());
+    this.showDraft(p?.draftInfo());
     void vscode.commands.executeCommand("setContext", "storyReview.reviewOpen", !!p);
     if (!p) {
       this.outline = undefined;
@@ -237,6 +254,22 @@ export class Hub {
     const fix = status?.stale ? " Check Out PR in this bar fixes it." : "";
     this.views[0].message = status?.message && status.message + fix;
     void vscode.commands.executeCommand("setContext", "storyReview.checkoutStale", !!status?.stale);
+  }
+
+  setDraft(from: PanelLink, d: DraftInfo | undefined): void {
+    if (from === this.panel) this.showDraft(d);
+  }
+
+  private showDraft(d: DraftInfo | undefined): void {
+    void vscode.commands.executeCommand("setContext", "storyReview.github", !!d);
+    void vscode.commands.executeCommand("setContext", "storyReview.draftOpen", !!d?.open);
+    if (!d) {
+      this.status.hide();
+      return;
+    }
+    this.status.text = d.count ? `$(comment-draft) ${d.count} draft comment${d.count === 1 ? "" : "s"}` : "$(comment-discussion) Submit review";
+    this.status.tooltip = `Submit your review of #${d.pr} as ${d.viewer}`;
+    this.status.show();
   }
 
   setRemote(from: PanelLink, state: Map<string, string>): void {
@@ -286,6 +319,7 @@ export class Hub {
       "⇧⌘ or ⇧Ctrl-click a name   find its references",
       "click a line number or a file name   open it beside the review",
       "⌥-click a line number   copy path:line",
+      "+ beside a line   comment on it; shift-click another + for a range",
     ].join("\n");
     const toggle = on ? "Turn Single-Key Shortcuts Off" : "Turn Single-Key Shortcuts On";
     const pick = await vscode.window.showInformationMessage("Story Review keyboard shortcuts", { modal: true, detail }, toggle);
