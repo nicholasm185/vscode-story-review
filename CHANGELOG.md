@@ -6,8 +6,9 @@
   unified and split view. Threads about the whole file, outdated ones, and ones left on another
   commit show above the file's diff, and resolved threads are folded. You can reply, and edit or
   delete your own comments.
-- **Comment from the page.** A `+` beside a line opens a comment box. Shift-select another line's
-  `+` for a range. Comments go into your draft review on GitHub, started on the reviewed commit. A
+- **Comment from the page.** Hovering a line shows a blue `+` beside it, which opens a comment box.
+  Drag from the `+` over more lines, or shift-select another line's `+`, for a range; the lines
+  a box covers stay highlighted. Comments go into your draft review on GitHub, started on the reviewed commit. A
   comment on an unchanged-code block becomes a file comment that names the line.
 - **Post to review** on each finding opens the comment box filled with the finding, and says when
   the finding is already on GitHub.

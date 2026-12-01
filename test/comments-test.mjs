@@ -55,7 +55,7 @@ const ctx = rows.find((r) => r[0] === "ctx")[2];
 const [ADD, ADD2] = [adds[0], adds[2]];
 
 // The centre of a line's sign cell, or of its code cell, in the visible table.
-const at = (side, line, cell = "code") => js(`(() => {
+const at = (side, line, cell = "code", scroll = true) => js(`(() => {
   const block = document.querySelector('.file[data-file="${FILE}"]');
   for (const table of block.querySelectorAll("table.diff")) {
     if (!table.offsetParent) continue;
@@ -69,7 +69,7 @@ const at = (side, line, cell = "code") => js(`(() => {
       if (!tds && "${side}" === "new" && tr.classList.contains("del")) continue;
       if (!tds && "${side}" === "old" && tr.classList.contains("add")) continue;
       const td = tds ? tds["${cell}" === "code" ? 2 : 1] : tr.querySelector("${cell}" === "code" ? "td.code" : "td.sg");
-      td.scrollIntoView({ block: "center", behavior: "instant" });
+      if (${scroll}) td.scrollIntoView({ block: "center", behavior: "instant" });
       const b = td.getBoundingClientRect();
       return { x: b.left + Math.min(40, b.width / 2), y: b.top + b.height / 2 };
     }
@@ -163,6 +163,15 @@ await sleep(300);
 {
   const b = await plusOn("new", ADD2);
   check("hovering a line shows a +", !!b);
+  const look = await js(`(() => {
+    const p = document.querySelector(".sr-plus"), r = p.getBoundingClientRect();
+    const bg = getComputedStyle(p).backgroundColor, page = getComputedStyle(document.querySelector(".file")).backgroundColor;
+    const bar = getComputedStyle(p, "::after");
+    return { top: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === p, w: r.width, h: r.height, bg, page, bar: bar.backgroundColor, barH: bar.height };
+  })()`);
+  await shot("comments-plus.png");
+  check("the + is drawn: on top, a filled square unlike the page, with a visible cross", look.top && look.w >= 18 && look.h >= 18 && look.bg !== look.page
+    && !/rgba\(0, 0, 0, 0\)|transparent/.test(look.bg) && look.bar !== look.bg && parseFloat(look.barH) >= 8, JSON.stringify(look));
   if (b) await click(b.x, b.y);
   const open = await js(`(() => { const c = document.querySelector(".sr-compose"); return c && { head: c.querySelector(".sr-e-head").textContent, focused: document.activeElement === c.querySelector("textarea"), who: c.querySelector(".sr-e-who").textContent }; })()`);
   check("the + opens a comment box under the line, as the reader", open && open.head.startsWith(`Comment on line ${ADD2}`) && open.focused && open.who === "as me", JSON.stringify(open));
@@ -180,6 +189,29 @@ await sleep(300);
   check("while sending, the buttons wait", await js(`document.querySelector(".sr-compose .sr-primary").disabled`));
   await postMsg({ type: "ghDone", req: sent.req, ok: true });
   check("once GitHub has it, the box closes", (await js(`document.querySelectorAll(".sr-compose").length`)) === 0);
+}
+
+// Dragging from the + over more lines makes a range, lit while it's drawn and while its box is open.
+{
+  const a = await plusOn("new", adds[2]);
+  const to = await at("new", adds[4], "code", false);
+  await mouse("mousePressed", a.x, a.y);
+  await mouse("mouseMoved", to.x - 20, to.y);
+  await mouse("mouseMoved", to.x, to.y);
+  await sleep(80);
+  const lit = await js(`[...new Set([...document.querySelectorAll("td.sr-sel")].map(td => td.parentElement))].length`);
+  await mouse("mouseReleased", to.x, to.y);
+  await sleep(150);
+  const box = await js(`(() => { const c = document.querySelector(".sr-compose"); return c && { head: c.querySelector(".sr-e-head").textContent, hint: c.querySelector(".sr-e-hint")?.textContent || "", focused: document.activeElement === c.querySelector("textarea") }; })()`);
+  const want = adds[4] - adds[2] + 1;
+  check("dragging the + lights the lines as it goes", lit === want, `${lit} rows lit, want ${want}`);
+  check("releasing opens one box for the dragged range", box?.head.startsWith(`Comment on lines ${adds[2]} to ${adds[4]}`) && box.focused && (await js(`document.querySelectorAll(".sr-compose").length`)) === 1, JSON.stringify(box));
+  check("the box says how to cover more lines", /Shift-click/.test(box?.hint || ""), box?.hint);
+  await shot("comments-range.png");
+  const still = await js(`[...new Set([...document.querySelectorAll("td.sr-sel")].map(td => td.parentElement))].length`);
+  check("an open box keeps its lines lit", still === want, String(still));
+  await js(`document.querySelector(".sr-compose .sr-cancel").click()`);
+  check("closing the box clears the light", (await js(`document.querySelectorAll("td.sr-sel").length`)) === 0);
 }
 
 // Shift-click another + makes a range on one side of one hunk; GitHub's refusal stays in the box.

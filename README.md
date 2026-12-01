@@ -168,9 +168,11 @@ Files view, or with the page's `v` key writes the change back.
 The page shows the pull request's review threads and lets you write your own, in a draft review on
 GitHub that only you can see until you submit it.
 
-- **Comment on a line.** Hover a line and select the `+` beside it. To comment on a range,
-  shift-select the `+` of another line on the same side of the same hunk. Ctrl+Enter (⌘+Enter on a
-  Mac) adds the comment to your draft review.
+- **Comment on a line.** Hover a line and select the blue `+` that appears beside it. Ctrl+Enter
+  (⌘+Enter on a Mac) adds the comment to your draft review.
+- **Comment on several lines.** Drag from the `+` over the lines, or shift-select the `+` of
+  another line while a comment box is open. A range stays on one side of one hunk, as GitHub
+  requires, and its lines stay highlighted while the box is open.
 - **Post a finding.** **Post to review** on a finding opens the comment box on its line, filled
   with the finding's text, so you can edit it first. A finding already on GitHub says so instead.
 - **Lines outside the diff.** GitHub takes line comments only on lines in the diff. A comment from

@@ -8,7 +8,7 @@
   const waiting = new Map();
   const slots = new Map();
   const composers = new Set();
-  let plus, plusAt = null, plusTimer;
+  let plus, plusAt = null, plusTimer, drag = null;
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -156,7 +156,7 @@
   }
 
   // A text box with buttons; send resolves to true once GitHub has the text.
-  function editor({ head, value, sendText, send, cancel }) {
+  function editor({ head, value, sendText, send, cancel, hint }) {
     const box = el("div", "sr-editor");
     if (head) box.appendChild(el("div", "sr-e-head", head));
     const ta = el("textarea");
@@ -167,9 +167,11 @@
     err.hidden = true;
     const foot = el("div", "sr-e-foot");
     const who = el("span", "sr-e-who", state ? `as ${state.viewer}` : "");
+    if (hint) foot.appendChild(el("span", "sr-e-hint", hint));
     const no = button("sr-cancel", "Cancel");
     const yes = button("sr-primary", sendText);
-    foot.append(who, el("span", "spacer"), no, yes);
+    foot.prepend(who);
+    foot.append(el("span", "spacer"), no, yes);
     box.append(ta, err, foot);
     let busy = false;
     async function go() {
@@ -213,6 +215,7 @@
         return r;
       },
       cancel: () => closeComposer(c),
+      hint: target.file ? "" : "Shift-click another line's + to cover more lines.",
     });
     c.ta = ed.ta;
     c.head = ed.box.querySelector(".sr-e-head");
@@ -220,6 +223,7 @@
     c.slot = placeComposer(target, card);
     composers.add(c);
     relayout();
+    paintSel();
     ed.ta.focus();
     return c;
   }
@@ -233,21 +237,27 @@
     composers.delete(c);
     dropSlot(c.slot);
     relayout();
+    paintSel();
   }
 
   const same = (a, b) => a.path === b.path && !!a.file === !!b.file && (a.side || "new") === (b.side || "new")
     && (a.line || 0) === (b.line || 0) && (a.startLine || 0) === (b.startLine || 0);
 
   // GitHub takes a range only on one side of one hunk, which is one table on the page.
-  function extend(c, t) {
-    const lo = Math.min(c.target.startLine || c.target.line, t.line), hi = Math.max(c.target.line, t.line);
-    const first = findRow(t.block, t.side, lo);
+  function oneHunk(block, side, lo, hi) {
+    const first = findRow(block, side, lo);
     if (!first) return false;
     const table = first.closest("table");
-    for (let n = lo; n <= hi; n++) {
-      const r = findRow(t.block, t.side, n);
+    for (let n = lo + 1; n <= hi; n++) {
+      const r = findRow(block, side, n);
       if (!r || r.closest("table") !== table) return false;
     }
+    return true;
+  }
+
+  function extend(c, t) {
+    const lo = Math.min(c.target.startLine || c.target.line, t.line), hi = Math.max(c.target.line, t.line);
+    if (!oneHunk(t.block, t.side, lo, hi)) return false;
     c.target = Object.assign({}, c.target, { startLine: lo === hi ? undefined : lo, line: hi });
     const value = c.ta.value;
     dropSlot(c.slot);
@@ -256,7 +266,33 @@
     c.ta.value = value;
     c.ta.focus();
     relayout();
+    paintSel();
     return true;
+  }
+
+  // The cells showing a line in whichever view is on: the whole unified row, or one half of a split row.
+  function lineCells(block, side, n) {
+    const u = findRow(block, side, n);
+    if (!u) return [];
+    const table = u.closest("table");
+    if (!table.hidden || !u._twin) return [...u.cells];
+    const ln = [...u._twin.cells].find((c) => c.classList.contains("ln") && c.classList.contains("nl") === (side === "new"));
+    return ln ? [ln, ln.nextElementSibling, ln.nextElementSibling && ln.nextElementSibling.nextElementSibling].filter(Boolean) : [];
+  }
+
+  // Lights the lines each open comment box covers, and the range being dragged.
+  function paintSel() {
+    document.querySelectorAll("td.sr-sel").forEach((td) => td.classList.remove("sr-sel", "sr-sel-first"));
+    const spans = [...composers].map((c) => c.target).filter((t) => t.block && t.line);
+    if (drag && drag.moved) spans.push({ block: drag.from.block, side: drag.from.side, startLine: drag.from.line, line: drag.to });
+    for (const t of spans) {
+      const a = t.startLine || t.line, b = t.line;
+      for (let n = Math.min(a, b); n <= Math.max(a, b); n++) {
+        const cells = lineCells(t.block, t.side || "new", n);
+        cells.forEach((td) => td.classList.add("sr-sel"));
+        if (cells[0]) cells[0].classList.add("sr-sel-first");
+      }
+    }
   }
 
   function commentNode(cm) {
@@ -485,12 +521,31 @@
     plusAt = null;
   }
 
-  function onMove(e) {
-    if (!state || e.target === plus) return;
-    const td = e.target.closest && e.target.closest("table.diff td");
+  function lineAt(target) {
+    const td = target.closest && target.closest("table.diff td");
     const tr = td && td.parentElement;
     const code = tr && !tr.classList.contains("pin") && codeCell(td);
     const pos = code && code.classList.contains("code") && sideOf(code);
+    return pos ? { code, tr, pos } : null;
+  }
+
+  function onDrag(e) {
+    const hit = lineAt(document.elementFromPoint(e.clientX, e.clientY) || e.target);
+    const f = drag.from;
+    if (!hit || hit.pos.side !== f.side || hit.tr.closest(".file[data-file]") !== f.block) return;
+    const lo = Math.min(f.line, hit.pos.line), hi = Math.max(f.line, hit.pos.line);
+    if (!oneHunk(f.block, f.side, lo, hi)) return;
+    if (drag.to === hit.pos.line) return;
+    drag.to = hit.pos.line;
+    drag.moved = drag.to !== f.line;
+    paintSel();
+  }
+
+  function onMove(e) {
+    if (drag) { onDrag(e); return; }
+    if (!state || e.target === plus) return;
+    const hit = lineAt(e.target);
+    const { code, tr, pos } = hit || {};
     if (!pos) {
       clearTimeout(plusTimer);
       plusTimer = setTimeout(hidePlus, 200);
@@ -506,19 +561,32 @@
     plusAt = { path: block.getAttribute("data-file"), side: pos.side, line: pos.line, block, file: block.classList.contains("context") || undefined };
     plus.title = plusAt.file
       ? "Comment on this file, naming this line. GitHub only takes line comments inside the diff."
-      : "Comment on this line. Shift-click another line's + to make it a range.";
+      : "Comment on this line. Drag over more lines, or shift-click another line's +, to comment on a range.";
   }
 
-  function onPlus(e) {
-    const t = plusAt;
-    if (!t) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.shiftKey && !t.file) {
+  function openAt(t, shift) {
+    if (shift && !t.file) {
       const last = [...composers].reverse().find((c) => !c.target.file && c.target.block === t.block && (c.target.side || "new") === t.side);
       if (last && extend(last, t)) return;
     }
     openComposer(t.file ? { path: t.path, file: true, line: t.line, block: t.block, anchor: findRow(t.block, "new", t.line) } : t, "");
+  }
+
+  function onPlusDown(e) {
+    if (e.button !== 0 || !plusAt) return;
+    e.preventDefault();
+    e.stopPropagation();
+    drag = { from: plusAt, to: plusAt.line, moved: false, shift: e.shiftKey };
+  }
+
+  function onUp() {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    const t = d.from;
+    if (!d.moved || t.file) { openAt(t, d.shift); paintSel(); return; }
+    const lo = Math.min(t.line, d.to), hi = Math.max(t.line, d.to);
+    openComposer(Object.assign({}, t, { startLine: lo, line: hi }), "");
   }
 
   window.addEventListener("message", (ev) => {
@@ -533,12 +601,15 @@
   });
 
   document.addEventListener("DOMContentLoaded", () => {
-    plus = button("sr-plus", "+");
+    plus = el("button", "sr-plus");
+    plus.type = "button";
     plus.hidden = true;
     plus.setAttribute("aria-label", "Comment on this line");
-    plus.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); });
-    plus.addEventListener("click", onPlus);
-    plus.addEventListener("mouseleave", () => { plusTimer = setTimeout(hidePlus, 200); });
+    plus.addEventListener("mousedown", onPlusDown);
+    // A mouse press opens the box on release; a click with no press behind it comes from the keyboard.
+    plus.addEventListener("click", (e) => { if (e.detail === 0 && plusAt) openAt(plusAt, e.shiftKey); });
+    plus.addEventListener("mouseleave", () => { if (!drag) plusTimer = setTimeout(hidePlus, 200); });
+    window.addEventListener("mouseup", onUp);
     document.body.appendChild(plus);
     document.addEventListener("mousemove", onMove);
     document.addEventListener("scroll", hidePlus, true);
@@ -547,6 +618,7 @@
       if (!recs.some((r) => r.target.tagName === "TABLE")) return;
       for (const s of slots.values()) rehome(s);
       for (const c of composers) rehome(c.slot);
+      paintSel();
     }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
   });
 })();

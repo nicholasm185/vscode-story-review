@@ -319,7 +319,7 @@ export class Hub {
       "⇧⌘ or ⇧Ctrl-click a name   find its references",
       "click a line number or a file name   open it beside the review",
       "⌥-click a line number   copy path:line",
-      "+ beside a line   comment on it; shift-click another + for a range",
+      "+ beside a line   comment on it; drag it over more lines for a range",
     ].join("\n");
     const toggle = on ? "Turn Single-Key Shortcuts Off" : "Turn Single-Key Shortcuts On";
     const pick = await vscode.window.showInformationMessage("Story Review keyboard shortcuts", { modal: true, detail }, toggle);

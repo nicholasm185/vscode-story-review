@@ -33,9 +33,16 @@ main { max-width: none !important; }
 .file-h .path.sr-open:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 td.sr-tm .kw, td.sr-tm .st, td.sr-tm .cm { color: inherit; font-style: normal; }
 /* Review comments, styled like the page's finding cards. */
-.sr-plus { position: fixed; z-index: 40; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; cursor: pointer;
-  background: var(--accent, #2f58c9); color: var(--surface, #fff); font: 600 14px/18px var(--sans, system-ui); box-shadow: 0 1px 3px rgb(0 0 0 / .3); }
-.sr-plus:hover { transform: scale(1.15); }
+button.sr-plus { position: fixed; z-index: 40; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; cursor: pointer;
+  background: var(--accent, #2f58c9); box-shadow: 0 1px 4px rgb(0 0 0 / .35); }
+button.sr-plus::before, button.sr-plus::after { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  background: var(--surface, #fff); border-radius: 1px; }
+button.sr-plus::before { width: 10px; height: 2px; }
+button.sr-plus::after { width: 2px; height: 10px; }
+button.sr-plus:hover { filter: brightness(1.15); }
+button.sr-plus:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+table.diff td.sr-sel { background-image: linear-gradient(color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent) 22%, transparent)); }
+table.diff td.sr-sel-first { box-shadow: inset 3px 0 var(--accent); }
 .sr-card { box-sizing: border-box; max-width: 820px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; box-shadow: 0 1px 3px rgb(0 0 0 / .06); }
 .sr-card + .sr-card, .sr-gh-file .sr-card + .sr-card { margin-top: 10px; }
 .sr-gh-file { padding: 10px 12px; background: var(--sunken); border-bottom: 1px solid var(--line); font-family: var(--sans); font-size: 14px; line-height: 1.55; }
@@ -71,4 +78,4 @@ td.sr-tm .kw, td.sr-tm .st, td.sr-tm .cm { color: inherit; font-style: normal; }
 .sr-editor textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 .sr-e-err { margin-top: 6px; font-size: 12.5px; color: var(--high); }
 .sr-e-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.sr-e-who { font-size: 12px; color: var(--muted); }
+.sr-e-who, .sr-e-hint { font-size: 12px; color: var(--muted); }
